@@ -11,18 +11,43 @@ use winit::event_loop::{EventLoop, ActiveEventLoop};
 const WIDTH: u32 = 32;
 const HEIGHT: u32 = 32;
 
-#[derive(Default)]
+fn main() {
+    let event_loop = EventLoop::new().unwrap();
+    let mut app = App::new(WIDTH, HEIGHT);
+    event_loop.run_app(&mut app)
+        .expect("oh oh the render loop broke");
+}
+
 struct App {
+    width: u32,
+    height: u32,
     state: AppState
 }
 
-#[derive(Default)]
 enum AppState {
-    #[default]
     Initial,
     Running {
         window: Arc<Window>,
         pixels: Pixels<'static>
+    }
+}
+
+impl App {
+
+    fn new(width: u32, height: u32) -> Self {
+        Self {
+            width, height, state: AppState::Initial
+        }
+    }
+
+    fn init(&mut self, window: Window) {
+        let window = Arc::new(window);
+        let pixels = {
+            let window_size = window.inner_size();
+            let surface_texture = SurfaceTexture::new(window_size.width, window_size.height, Arc::clone(&window));
+            Pixels::new(self.width, self.height, surface_texture).unwrap()
+        };
+        self.state = AppState::Running { window: window, pixels }
     }
 }
 
@@ -36,20 +61,10 @@ impl ApplicationHandler for App {
                 .with_window_icon(None);
                 // .with_fullscreen(Some(Fullscreen::Borderless(None)));
 
-            let window = Arc::new(
-                event_loop.create_window(window_attributes)
-                    .expect("failed to create window")
-            );
+            let window = event_loop.create_window(window_attributes)
+                .expect("failed to create window");
 
-            let pixels = {
-                let window_size = window.inner_size();
-                let surface_texture = SurfaceTexture::new(window_size.width, window_size.height, Arc::clone(&window));
-                Pixels::new(WIDTH, HEIGHT, surface_texture).unwrap()
-            };
-
-            println!("weak: {}, strong: {}", Arc::weak_count(&window), Arc::strong_count(&window));
-            
-            self.state = AppState::Running { window: window, pixels }
+            self.init(window);
         }
     }
 
@@ -100,9 +115,3 @@ impl ApplicationHandler for App {
 
 
 
-fn main() {
-    let event_loop = EventLoop::new().unwrap();
-    let mut app = App::default();
-    event_loop.run_app(&mut app)
-        .expect("oh oh the render loop broke");
-}
