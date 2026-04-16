@@ -1,8 +1,9 @@
 [package]
-name = "softr"
+name = "softer"
 version = "0.1.0"
 edition = "2024"
 
 [dependencies]
+cgmath = "0.18.0"
 pixels = "0.16.0"
 winit = "0.30.13"
