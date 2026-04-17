@@ -2,18 +2,17 @@
 // #![forbid(unsafe_code)]
 
 use core::slice;
-use std::f32::consts::PI;
-use std::ops::Sub;
 use std::sync::Arc;
+use cgmath::{Deg, Matrix4, Rad, perspective, point3, vec3};
 use pixels::{Pixels, SurfaceTexture};
-use softer::renderer::Color;
+use softer::renderer::{Color, Mesh};
 use winit::window::{Window, WindowAttributes};
 use winit::event::{StartCause, WindowEvent};
 use winit::application::ApplicationHandler;
 use winit::event_loop::{EventLoop, ActiveEventLoop};
 
-const WIDTH: i32 = 340;
-const HEIGHT: i32 = 200;
+const WIDTH: i32 = 170;
+const HEIGHT: i32 = 100;
 
 fn main() {
     let event_loop = EventLoop::new().unwrap();
@@ -103,16 +102,33 @@ impl ApplicationHandler for App {
 
                     ctx.renderer.update();
                     ctx.renderer.render(WIDTH, HEIGHT, buffer, |r, ctx| {
-                        ctx.fill_with_garbage();
-                        let length = WIDTH.min(HEIGHT).sub(2) as f32 / 2.;
-                        let angle: f32 = PI * 2. * r.time * 0.05;
-                        
-                        let start = vec2(ctx.width / 2, ctx.height / 2);
-                        let end = start + vec2(
-                            (angle.cos() * length) as i32, 
-                            (angle.sin() * length) as i32
+                        let aspect = (WIDTH as f32) / (HEIGHT as f32);
+
+                        let projection = perspective(
+                            Deg(60.), aspect, 0.1, 10.
                         );
-                        ctx.draw_line(start, end, Color::rgb(255, 0, 0));
+
+                        let camera = Matrix4::look_at_rh(
+                            point3(0., 0., 2.), 
+                            point3(0., 0., 0.), 
+                            vec3(0., 1., 0.)
+                        );
+
+                        let rotation = Rad(r.time);
+                        let translation = vec3(0., r.time.sin(), 0.);
+                        let matrix = 
+                            Matrix4::from_translation(translation) *
+                            Matrix4::from_angle_y(rotation);
+
+                        // set matricies
+                        ctx.with_projection(&projection);
+                        ctx.with_camera(&camera);
+                        ctx.push_matrix(&matrix);
+                 
+                        let mesh: Mesh = Mesh::cube();
+                            
+                        ctx.draw_mesh(&mesh);
+                        ctx.draw_wireframe(&mesh, Color::rgb(0, 255, 0));
                     });
 
                     ctx.pixels.render().unwrap();

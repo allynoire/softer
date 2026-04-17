@@ -1,9 +1,14 @@
-use std::time::Instant;
+use core::f32;
+use std::{collections::VecDeque, ops::Div, time::Instant};
 
-use cgmath::Vector2;
+use cgmath::{Matrix4, SquareMatrix, vec2, vec3};
+
+use crate::{Vec2, Vec2i, Vec3};
 
 
+#[derive(Clone, Copy)]
 pub struct Color(u32);
+
 
 impl Color {
     pub fn rgba(r: u8, g: u8, b: u8, a: u8) -> Self {
@@ -23,10 +28,28 @@ pub struct Renderer {
     pub delta: f32,
 }
 
+
 pub struct RenderContext<'a> {
-    pub width: i32,
-    pub height: i32,
-    buffer: &'a mut [u32]
+    /// Width of the screen buffer
+    width: i32,
+
+    /// Height of the screen buffer
+    height: i32,
+
+    // Viewport
+    x: f32, y: f32, w: f32, h: f32,
+    
+    /// Model matrix stack
+    matrix_stack: VecDeque<Matrix4<f32>>,
+
+    /// View transform matrix
+    camera: Matrix4<f32>,
+
+    /// Projection matrux
+    projection: Matrix4<f32>,
+
+    depth_buffer: &'a mut[f32],
+    screen_buffer: &'a mut [u32]
 }
 
 impl Renderer {
@@ -48,10 +71,26 @@ impl Renderer {
         &self, 
         width: i32,
         height: i32,
-        buffer: &mut [u32],
+        screen_buffer: &mut [u32],
         drawcalls: fn(&Renderer, &mut RenderContext) -> ()
     ) {
-        let mut ctx = RenderContext { width, height, buffer };
+        let mut depth_buffer = vec![0.; (width * height) as usize];
+        let i = Matrix4::identity();
+        let mut ctx = RenderContext 
+        { 
+            x: 0.,
+            y: height as f32,
+            w: width as f32,
+            h: -height as f32,
+            width, 
+            height,
+            screen_buffer,
+            camera: i,
+            projection: i,
+            matrix_stack: VecDeque::from([i]),
+            depth_buffer: &mut depth_buffer
+        };
+
         drawcalls(&self, &mut ctx);
     }
 }
@@ -60,7 +99,26 @@ impl<'a> RenderContext<'a> {
     
     #[inline]
     pub fn plot(&mut self, x: i32, y: i32, color: u32) {
-        self.buffer[(x + y * self.width) as usize] = color;
+        self.screen_buffer[(x + y * self.width) as usize] = color;
+    }
+
+    pub fn with_projection(&mut self, projection: &Matrix4<f32>) {
+        self.projection.clone_from(projection);
+    }
+
+    pub fn with_camera(&mut self, camera: &Matrix4<f32>) {
+        self.camera.clone_from(camera);
+    }
+
+    pub fn push_matrix(&mut self, matrix: &Matrix4<f32>) {
+        let m = self.matrix_stack.front().unwrap();
+        self.matrix_stack.push_front(matrix * m);
+    }
+
+    pub fn pop_matrix(&mut self) {
+        if self.matrix_stack.len() > 1 {
+            self.matrix_stack.pop_front();
+        }
     }
 
     pub fn fill_with_garbage(&mut self) {
@@ -77,12 +135,7 @@ impl<'a> RenderContext<'a> {
         }
     }
 
-    pub fn draw_line(
-        &mut self, 
-        start: Vector2<i32>, 
-        end: Vector2<i32>, 
-        color: Color
-    ) {
+    pub fn draw_line(&mut self, start: Vec2i, end: Vec2i, color: Color) {
    
         let d = end - start;
 
@@ -110,4 +163,171 @@ impl<'a> RenderContext<'a> {
             }
         }
     }
+
+    fn viewport_transform(&self, p: Vec3) -> Option<Vec2> {
+        if p.x.abs() >= 1. || p.y.abs() >= 1. { return None; }
+        return Some(vec2(
+            (p.x + 1.) * self.w * 0.5 + self.x,
+            (p.y + 1.) * self.h * 0.5 + self.y,
+        ))
+    }
+
+    pub fn model_view_projection(&self) -> Matrix4<f32> {
+        self.projection * self.camera * self.matrix_stack.front().unwrap()
+    }
+
+    pub fn transform(&self, p: Vec3, mvp: &Matrix4<f32>) -> Vec3 {
+        let p = mvp * p.extend(1.0);
+        p.div(p.w).truncate() // perspective division
+    }
+
+    fn depth_test(&mut self, x: i32, y: i32, z: f32) -> bool {
+        // ignore negative values
+        if z < 0. { return false }
+
+        // get depth from buffer
+        let depth = &mut self.depth_buffer[
+            (x + y * self.width) as usize
+        ];
+
+        let test_depth = 1. / z;
+
+        if *depth > test_depth { return false }
+
+        *depth = test_depth;
+
+        return true;
+    }
+
+    pub fn clear(&mut self, color: Color) {
+        self.screen_buffer.fill(color.as_u32());
+    }
+
+
+    pub fn rasterize_triangle(&mut self, v1: Vec3, v2: Vec3, v3: Vec3) {
+        
+        // TODO: implement clipping to stay in viewport or check bounds.
+        // for now discard triangles the are now fully contained.
+        if  
+            let Some(r1) = self.viewport_transform(v1) &&
+            let Some(r2) = self.viewport_transform(v2) &&
+            let Some(r3) = self.viewport_transform(v3)
+        {
+            // TODO: implement actual triangle drawing algorithm?
+            let min_x = r1.x.min(r2.x).min(r3.x) as i32;
+            let max_x = r1.x.max(r2.x).max(r3.x) as i32;
+            let min_y = r1.y.min(r2.y).min(r3.y) as i32;
+            let max_y = r1.y.max(r2.y).max(r3.y) as i32;
+
+            for y in min_y..max_y {
+                for x in min_x..max_x {
+
+                    let r = vec2(x as f32, y as f32) + vec2(0.5, 0.5);
+                    if let Some(t) = barycentric(r1, r2, r3, r) {
+                        let v = v1 * t.x + v2 * t.y + v3 * t.z;
+                        self.plot(x, y, Color::rgb(255, 0, 255).as_u32());
+                        self.depth_test(x, y, v.z);
+                    }
+                }
+            }
+        }
+    }
+
+    pub fn draw_depth_buffer(&mut self) {
+        assert_eq!(self.screen_buffer.len(), self.depth_buffer.len());
+
+        for (i, d) in self.depth_buffer.iter().enumerate() {
+            let z = 1. / d;
+            let v = (255. * (1. - z)) as u8;
+            self.screen_buffer[i] = Color::rgb(v, v, v).as_u32();
+
+        }
+    }
+
+    pub fn draw_mesh(&mut self, mesh: & Mesh) {
+        let mvp = self.model_view_projection();
+
+        for face in mesh.faces.iter() {
+
+            for i in [(0, 1, 2), (0, 2, 3)] {
+                let p1 = self.transform(mesh.vertices[face[i.0]], &mvp);
+                let p2 = self.transform(mesh.vertices[face[i.1]], &mvp);
+                let p3 = self.transform(mesh.vertices[face[i.2]], &mvp);
+                self.rasterize_triangle(p1, p2, p3);
+            }
+        }
+    }
+
+    pub fn draw_wireframe(&mut self, mesh: &Mesh, color: Color) {
+        let mvp = self.model_view_projection();
+
+        for face in mesh.faces.iter() {
+            let mut u = self.transform(mesh.vertices[face[3]], &mvp);
+
+            for i in face {
+
+                let v = self.transform(mesh.vertices[*i], &mvp);
+
+                if 
+                    let Some(start) = self.viewport_transform(v) &&
+                    let Some(end) = self.viewport_transform(u) 
+                {
+                    self.draw_line(
+                        start.cast().unwrap(),
+                        end.cast().unwrap(),
+                        color
+                    );
+                }
+                
+                u = v;
+            }
+        }
+    }
+}
+
+pub struct Mesh {
+    vertices: Vec<Vec3>,
+    faces: Vec<[usize; 4]>
+}
+
+impl Mesh {
+    pub fn cube() -> Self {
+        let mut vertices: Vec<Vec3> = Vec::with_capacity(8); 
+        for z in 0..=1 {
+            for y in 0..=1 {
+                for x in 0..=1 {
+                    vertices.push(vec3(
+                        (x as f32) - 0.5, 
+                        (y as f32) - 0.5, 
+                        (z as f32) - 0.5
+                    ))
+                }
+            }
+        }
+        let faces: Vec<[usize; 4]> = Vec::from([
+            [0, 1, 3, 2], // front
+            [4, 5, 7, 6], // back
+            [0, 4, 6, 2], // left
+            [1, 5, 7, 3], // right
+            [2, 3, 7, 6], // top
+            [0, 1, 5, 4], // bottom
+        ]);
+        return Self { vertices, faces}
+    }
+}
+
+pub fn barycentric(r1: Vec2, r2: Vec2, r3: Vec2, r: Vec2) -> Option<Vec3> {
+
+    let det = (r1 - r3).perp_dot(r2 - r3);
+
+    let t1 = (r - r3).perp_dot(r2 - r3) / det;
+    if t1 < 0. { return None }
+
+    let t2 = (r - r3).perp_dot(r3 - r1) / det;
+    if t2 < 0. { return None }
+
+    let t3 = (r - r1).perp_dot(r1 - r2) / det;
+    if t3 < 0. { return None }
+
+    return Some(vec3(t1, t2, t3));
 }
