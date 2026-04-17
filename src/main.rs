@@ -6,14 +6,16 @@ use std::sync::Arc;
 use cgmath::{Deg, Matrix4, Rad, perspective, point3, vec2, vec3};
 use pixels::{Pixels, SurfaceTexture};
 use softer::renderer::{Color, Mesh};
-use winit::window::{Window, WindowAttributes};
+use winit::platform::windows::{IconExtWindows, WindowAttributesExtWindows};
+use winit::window::{Icon, Window, WindowAttributes};
 use winit::event::{StartCause, WindowEvent};
 use winit::application::ApplicationHandler;
 use winit::event_loop::{EventLoop, ActiveEventLoop};
 
 const WIDTH: i32 = 170;
 const HEIGHT: i32 = 100;
-
+const TITLE: &str = "𑣲₍ softer ՞. .՞𐦯";
+const ICON: &[u8] = include_bytes!("../icon.raw");
 fn main() {
     let event_loop = EventLoop::new().unwrap();
     event_loop.run_app(&mut App::new())
@@ -66,10 +68,13 @@ impl ApplicationHandler for App {
 
     fn new_events(&mut self, event_loop: &ActiveEventLoop, cause: StartCause) {
         if let StartCause::Init = cause {
-
+            
+            let icon = Icon::from_rgba(Vec::from(ICON), 32, 32).ok();
             let window_attributes = WindowAttributes::default()
-                .with_title("⊹˖ softr")
-                .with_window_icon(None);
+                .with_title(TITLE)
+                .with_window_icon(None)
+                .with_window_icon(icon.clone())
+                .with_taskbar_icon(icon);
 
             let window = event_loop.create_window(window_attributes)
                 .expect("failed to create window");

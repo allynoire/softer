@@ -1,4 +1,4 @@
-# Softer
+# 𑣲₍ softer ՞. .՞𐦯
 
 Some software rendering shenanigans written in Rust because rendering is sorta neat and I want to do it myself :3
 
