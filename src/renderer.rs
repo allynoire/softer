@@ -1,7 +1,7 @@
-use core::f32;
-use std::{collections::VecDeque, ops::Div, time::Instant};
+use core::{f32, panic};
+use std::{collections::VecDeque, ops::{Div, Mul}, time::Instant};
 
-use cgmath::{Matrix4, SquareMatrix, vec2, vec3};
+use cgmath::{ElementWise, InnerSpace, Matrix4, Rad, SquareMatrix, Transform, VectorSpace, perspective, vec2, vec3};
 
 use crate::{Vec2, Vec2i, Vec3};
 
@@ -38,6 +38,8 @@ pub struct RenderContext<'a> {
 
     // Viewport
     x: f32, y: f32, w: f32, h: f32,
+
+    near: f32, far: f32,
     
     /// Model matrix stack
     matrix_stack: VecDeque<Matrix4<f32>>,
@@ -47,8 +49,8 @@ pub struct RenderContext<'a> {
 
     /// Projection matrux
     projection: Matrix4<f32>,
-
-    depth_buffer: &'a mut[f32],
+    depth_test_enabled: bool,
+    z_buffer: &'a mut[f32],
     screen_buffer: &'a mut [u32]
 }
 
@@ -74,7 +76,7 @@ impl Renderer {
         screen_buffer: &mut [u32],
         drawcalls: fn(&Renderer, &mut RenderContext) -> ()
     ) {
-        let mut depth_buffer = vec![0.; (width * height) as usize];
+        let mut depth_buffer = vec![1.; (width * height) as usize];
         let i = Matrix4::identity();
         let mut ctx = RenderContext 
         { 
@@ -82,13 +84,16 @@ impl Renderer {
             y: height as f32,
             w: width as f32,
             h: -height as f32,
+            near: 0.,
+            far: 1.,
             width, 
             height,
             screen_buffer,
+            depth_test_enabled: false,
             camera: i,
             projection: i,
             matrix_stack: VecDeque::from([i]),
-            depth_buffer: &mut depth_buffer
+            z_buffer: &mut depth_buffer
         };
 
         drawcalls(&self, &mut ctx);
@@ -104,15 +109,35 @@ impl<'a> RenderContext<'a> {
 
     pub fn with_projection(&mut self, projection: &Matrix4<f32>) {
         self.projection.clone_from(projection);
+        self.near = projection.transform_vector(vec3(0., 0., -1.)).z;
+        self.far = projection.transform_vector(vec3(0., 0., 1.)).z;
+        println!("near: {}, far: {}", self.near, self.far);
     }
 
-    pub fn with_camera(&mut self, camera: &Matrix4<f32>) {
+    pub fn perspective<A: Into<Rad<f32>>>(
+        &mut self,
+        fovy: A,
+        aspect: f32,
+        near: f32,
+        far: f32
+    ) { 
+        self.projection = perspective(fovy, aspect, near, far);
+        self.near = near;
+        self.far = far;
+        
+    }
+
+    pub fn camera(&mut self, camera: &Matrix4<f32>) {
         self.camera.clone_from(camera);
     }
 
     pub fn push_matrix(&mut self, matrix: &Matrix4<f32>) {
         let m = self.matrix_stack.front().unwrap();
         self.matrix_stack.push_front(matrix * m);
+    }
+
+    pub fn depth_test(&mut self, enabled: bool) {
+        self.depth_test_enabled = enabled;
     }
 
     pub fn pop_matrix(&mut self) {
@@ -167,8 +192,8 @@ impl<'a> RenderContext<'a> {
     fn viewport_transform(&self, p: Vec3) -> Option<Vec2> {
         if p.x.abs() >= 1. || p.y.abs() >= 1. { return None; }
         return Some(vec2(
-            (p.x + 1.) * self.w * 0.5 + self.x,
-            (p.y + 1.) * self.h * 0.5 + self.y,
+            ((p.x + 1.) * self.w * 0.5 + self.x).floor(),
+            ((p.y + 1.) * self.h * 0.5 + self.y).floor(),
         ))
     }
 
@@ -181,22 +206,22 @@ impl<'a> RenderContext<'a> {
         p.div(p.w).truncate() // perspective division
     }
 
-    fn depth_test(&mut self, x: i32, y: i32, z: f32) -> bool {
-        // ignore negative values
-        if z < 0. { return false }
+    fn z_culling(&mut self, x: i32, y: i32, z: f32) -> bool {
+        if !self.depth_test_enabled { return true; }
 
-        // get depth from buffer
-        let depth = &mut self.depth_buffer[
-            (x + y * self.width) as usize
-        ];
+        let d = &mut self.z_buffer[(x + y * self.width) as usize];
 
-        let test_depth = 1. / z;
+        let f = self.far;
+        let n = self.near;
 
-        if *depth > test_depth { return false }
+        let z = f.div(f - n) + z.recip() * (-f * n).div(f - n); 
 
-        *depth = test_depth;
+        if z < *d {
+            *d = z;
+            return true
+        }
 
-        return true;
+        return false
     }
 
     pub fn clear(&mut self, color: Color) {
@@ -204,54 +229,107 @@ impl<'a> RenderContext<'a> {
     }
 
 
-    pub fn rasterize_triangle(&mut self, p1: Vec3, p2: Vec3, p3: Vec3) {
+    fn rasterize_line(&mut self, p1: Vec3, p2: Vec3, color: Color) {
+        if 
+            let Some(r1) = self.viewport_transform(p1) &&
+            let Some(r2) = self.viewport_transform(p2)
+        {
+
+            let x1 = r1.x as i32;
+            let y1 = r1.y as i32;
+            let x2 = r2.x as i32;
+            let y2 = r2.y as i32;
+            
+            let dx = (x2 - x1).abs();
+            let sx = (x2 - x1).signum();
+            let dy = -(y2 - y1).abs();
+            let sy = (y2 - y1).signum();
+            
+            let mut err = dx + dy;
+            let mut x = x1;
+            let mut y = y1;
+
+            loop {
+                let tx = x - x1;
+                let ty = y - y1;
+                let t = (tx*tx + ty*ty) as f32 / (dx*dx + dy*dy) as f32;
+
+                let p = p1.lerp(p2, t);
+
+                if self.z_culling(x, y, p.z) {
+                    self.plot(x, y, color.as_u32());
+                }
+
+                let e = 2 * err;
+                if e >= dy {
+                    if x == x2 { break; }
+                    err += dy;
+                    x += sx;
+                }
+                if e <= dx {
+                    if y == y2 { break; }
+                    err += dx;
+                    y += sy;
+                }
+            }
+
+        }
+    }
+
+    fn rasterize_triangle(&mut self, p1: Vec3, p2: Vec3, p3: Vec3, color: Color) {
         
         // TODO: implement clipping to stay in viewport or check bounds.
         // for now discard triangles the are now fully contained.
         if  
-            let Some(r1) = self.viewport_transform(p1) &&
-            let Some(r2) = self.viewport_transform(p2) &&
-            let Some(r3) = self.viewport_transform(p3)
+            let Some(mut r1) = self.viewport_transform(p1) &&
+            let Some(mut r2) = self.viewport_transform(p2) &&
+            let Some(mut r3) = self.viewport_transform(p3)
         {
+            
+
             // TODO: implement actual triangle drawing algorithm?
             let min_x = r1.x.min(r2.x).min(r3.x) as i32;
             let max_x = r1.x.max(r2.x).max(r3.x) as i32;
             let min_y = r1.y.min(r2.y).min(r3.y) as i32;
             let max_y = r1.y.max(r2.y).max(r3.y) as i32;
 
-            for y in min_y..max_y {
+            r1.add_assign_element_wise(0.5);
+            r2.add_assign_element_wise(0.5);
+            r3.add_assign_element_wise(0.5);
+
+            for y in min_y..max_y { 
                 for x in min_x..max_x {
 
-                    let r = vec2(x as f32, y as f32) + vec2(0.5, 0.5);
+                    let r = vec2(x as f32 + 0.5, y as f32 + 0.5);
                     if let Some(t) = barycentric(r1, r2, r3, r) {
-                        let v = p1 * t.x + p2 * t.y + p3 * t.z;
-                        self.plot(x, y, Color::rgb(255, 0, 255).as_u32());
-                        self.depth_test(x, y, v.z);
+                        let p = p1 * t.x + p2 * t.y + p3 * t.z;
+                        if self.z_culling(x, y, p.z) {
+                            self.plot(x, y, color.as_u32());
+                        }
                     }
-                }
+                } 
             }
         }
     }
 
     pub fn draw_depth_buffer(&mut self) {
-        assert_eq!(self.screen_buffer.len(), self.depth_buffer.len());
+        assert_eq!(self.screen_buffer.len(), self.z_buffer.len());
 
-        for (i, d) in self.depth_buffer.iter().enumerate() {
-            let z = 1. / d;
-            let v = (255. * (1. - z)) as u8;
+        for (i, z) in self.z_buffer.iter().enumerate() {
+            let v = (255. * z) as u8;
             self.screen_buffer[i] = Color::rgb(v, v, v).as_u32();
 
         }
     }
 
-    pub fn draw_mesh(&mut self, mesh: & Mesh) {
+    pub fn draw_mesh(&mut self, mesh: & Mesh, color: Color) {
         let mvp = self.model_view_projection();
 
         for [i,j,k] in mesh.faces() {
             let p1 = self.transform(mesh.vertices[*i], &mvp);
             let p2 = self.transform(mesh.vertices[*j], &mvp);
             let p3 = self.transform(mesh.vertices[*k], &mvp);
-            self.rasterize_triangle(p1, p2, p3);
+            self.rasterize_triangle(p1, p2, p3, color);
         }
     }
 
@@ -267,16 +345,7 @@ impl<'a> RenderContext<'a> {
                 let vi = mesh.vertices[*i];
                 let p2 = self.transform(vi, &mvp);
 
-                if 
-                    let Some(r1) = self.viewport_transform(p1) &&
-                    let Some(r2) = self.viewport_transform(p2) 
-                {
-                    self.draw_line(
-                        r1.cast().unwrap(),
-                        r2.cast().unwrap(),
-                        color
-                    );
-                }
+                self.rasterize_line(p1, p2, color);
                 
                 p1 = p2;
             }

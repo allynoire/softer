@@ -104,10 +104,6 @@ impl ApplicationHandler for App {
                     ctx.renderer.render(WIDTH, HEIGHT, buffer, |r, ctx| {
                         let aspect = (WIDTH as f32) / (HEIGHT as f32);
 
-                        let projection = perspective(
-                            Deg(60.), aspect, 0.1, 10.
-                        );
-
                         let camera = Matrix4::look_at_rh(
                             point3(0., 0., 2.), 
                             point3(0., 0., 0.), 
@@ -115,21 +111,30 @@ impl ApplicationHandler for App {
                         );
 
                         let rotation = Rad(r.time);
-                        let translation = vec3(0., r.time.sin(), 0.);
-                        let matrix = 
-                            Matrix4::from_translation(translation) *
-                            Matrix4::from_angle_y(rotation);
+                        let bob = r.time.sin() * 0.2;
 
                         // set matricies
-                        ctx.with_projection(&projection);
-                        ctx.with_camera(&camera);
-                        ctx.push_matrix(&matrix);
+                        ctx.perspective(Deg(60.), aspect, 0.1, 1000.);
+                        ctx.camera(&camera);
+
+                        ctx.depth_test(true);
                  
                         let mesh: Mesh = Mesh::cube();
                             
                         ctx.clear(Color::rgb(0, 0, 0));
-                        ctx.draw_mesh(&mesh);
-                        ctx.draw_wireframe(&mesh, Color::rgb(0, 255, 0));
+
+
+                        ctx.push_matrix(&(
+                            Matrix4::from_translation(vec3(0.35, bob, 0.)) *
+                            Matrix4::from_angle_y(rotation)
+                        ));
+                        ctx.draw_mesh(&mesh, Color::rgb(246, 9, 9));
+                        ctx.pop_matrix();
+                        ctx.push_matrix(&(
+                            Matrix4::from_translation(vec3(-0.45, -bob, 0.)) *
+                            Matrix4::from_angle_y(-rotation)
+                        ));
+                        ctx.draw_mesh(&mesh, Color::rgb(9, 88, 246));
                     });
 
                     ctx.pixels.render().unwrap();
