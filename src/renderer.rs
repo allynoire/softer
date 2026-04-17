@@ -176,8 +176,8 @@ impl<'a> RenderContext<'a> {
         self.projection * self.camera * self.matrix_stack.front().unwrap()
     }
 
-    pub fn transform(&self, p: Vec3, mvp: &Matrix4<f32>) -> Vec3 {
-        let p = mvp * p.extend(1.0);
+    pub fn transform(&self, v: Vec3, mvp: &Matrix4<f32>) -> Vec3 {
+        let p = mvp * v.extend(1.0);
         p.div(p.w).truncate() // perspective division
     }
 
@@ -204,14 +204,14 @@ impl<'a> RenderContext<'a> {
     }
 
 
-    pub fn rasterize_triangle(&mut self, v1: Vec3, v2: Vec3, v3: Vec3) {
+    pub fn rasterize_triangle(&mut self, p1: Vec3, p2: Vec3, p3: Vec3) {
         
         // TODO: implement clipping to stay in viewport or check bounds.
         // for now discard triangles the are now fully contained.
         if  
-            let Some(r1) = self.viewport_transform(v1) &&
-            let Some(r2) = self.viewport_transform(v2) &&
-            let Some(r3) = self.viewport_transform(v3)
+            let Some(r1) = self.viewport_transform(p1) &&
+            let Some(r2) = self.viewport_transform(p2) &&
+            let Some(r3) = self.viewport_transform(p3)
         {
             // TODO: implement actual triangle drawing algorithm?
             let min_x = r1.x.min(r2.x).min(r3.x) as i32;
@@ -224,7 +224,7 @@ impl<'a> RenderContext<'a> {
 
                     let r = vec2(x as f32, y as f32) + vec2(0.5, 0.5);
                     if let Some(t) = barycentric(r1, r2, r3, r) {
-                        let v = v1 * t.x + v2 * t.y + v3 * t.z;
+                        let v = p1 * t.x + p2 * t.y + p3 * t.z;
                         self.plot(x, y, Color::rgb(255, 0, 255).as_u32());
                         self.depth_test(x, y, v.z);
                     }
@@ -247,39 +247,38 @@ impl<'a> RenderContext<'a> {
     pub fn draw_mesh(&mut self, mesh: & Mesh) {
         let mvp = self.model_view_projection();
 
-        for face in mesh.faces.iter() {
-
-            for i in [(0, 1, 2), (0, 2, 3)] {
-                let p1 = self.transform(mesh.vertices[face[i.0]], &mvp);
-                let p2 = self.transform(mesh.vertices[face[i.1]], &mvp);
-                let p3 = self.transform(mesh.vertices[face[i.2]], &mvp);
-                self.rasterize_triangle(p1, p2, p3);
-            }
+        for [i,j,k] in mesh.faces() {
+            let p1 = self.transform(mesh.vertices[*i], &mvp);
+            let p2 = self.transform(mesh.vertices[*j], &mvp);
+            let p3 = self.transform(mesh.vertices[*k], &mvp);
+            self.rasterize_triangle(p1, p2, p3);
         }
     }
 
     pub fn draw_wireframe(&mut self, mesh: &Mesh, color: Color) {
         let mvp = self.model_view_projection();
 
-        for face in mesh.faces.iter() {
-            let mut u = self.transform(mesh.vertices[face[3]], &mvp);
+        for indices in mesh.faces() {
+            let v2 = mesh.vertices[indices[2]];
+            let mut p1 = self.transform(v2, &mvp);
 
-            for i in face {
+            for i in indices {
 
-                let v = self.transform(mesh.vertices[*i], &mvp);
+                let vi = mesh.vertices[*i];
+                let p2 = self.transform(vi, &mvp);
 
                 if 
-                    let Some(start) = self.viewport_transform(v) &&
-                    let Some(end) = self.viewport_transform(u) 
+                    let Some(r1) = self.viewport_transform(p1) &&
+                    let Some(r2) = self.viewport_transform(p2) 
                 {
                     self.draw_line(
-                        start.cast().unwrap(),
-                        end.cast().unwrap(),
+                        r1.cast().unwrap(),
+                        r2.cast().unwrap(),
                         color
                     );
                 }
                 
-                u = v;
+                p1 = p2;
             }
         }
     }
@@ -287,10 +286,19 @@ impl<'a> RenderContext<'a> {
 
 pub struct Mesh {
     vertices: Vec<Vec3>,
-    faces: Vec<[usize; 4]>
+    faces: Vec<[usize; 3]>
 }
 
 impl Mesh {
+
+    pub fn vertices(&self) -> &[Vec3] {
+        &self.vertices
+    }
+
+    pub fn faces(&self) -> &[[usize; 3]] {
+        &self.faces
+    }
+
     pub fn cube() -> Self {
         let mut vertices: Vec<Vec3> = Vec::with_capacity(8); 
         for z in 0..=1 {
@@ -304,15 +312,15 @@ impl Mesh {
                 }
             }
         }
-        let faces: Vec<[usize; 4]> = Vec::from([
-            [0, 1, 3, 2], // front
-            [4, 5, 7, 6], // back
-            [0, 4, 6, 2], // left
-            [1, 5, 7, 3], // right
-            [2, 3, 7, 6], // top
-            [0, 1, 5, 4], // bottom
+        let faces: Vec<[usize; 3]> = Vec::from([
+            [0, 1, 3], [0, 3, 2], // front
+            [4, 5, 7], [4, 7, 6], // back
+            [0, 4, 6], [0, 6, 2], // left
+            [1, 5, 7], [1, 7, 3], // right
+            [2, 3, 7], [2, 7, 6], // top
+            [0, 1, 5], [0, 5, 4], // bottom
         ]);
-        return Self { vertices, faces}
+        return Self { vertices, faces }
     }
 }
 

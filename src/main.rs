@@ -127,6 +127,7 @@ impl ApplicationHandler for App {
                  
                         let mesh: Mesh = Mesh::cube();
                             
+                        ctx.clear(Color::rgb(0, 0, 0));
                         ctx.draw_mesh(&mesh);
                         ctx.draw_wireframe(&mesh, Color::rgb(0, 255, 0));
                     });
