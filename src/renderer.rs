@@ -1,7 +1,7 @@
 use core::{f32, panic};
 use std::{collections::VecDeque, ops::{Div, Mul}, time::Instant};
 
-use cgmath::{ElementWise, InnerSpace, Matrix4, Rad, SquareMatrix, Transform, VectorSpace, perspective, vec2, vec3};
+use cgmath::{ElementWise, InnerSpace, Matrix4, Rad, SquareMatrix, Transform, Vector4, VectorSpace, perspective, vec2, vec3};
 
 use crate::{Vec2, Vec2i, Vec3};
 
@@ -19,6 +19,12 @@ impl Color {
     }
     pub fn as_u32(&self) -> u32 {
         self.0
+    }
+    pub fn from_vec3(color: Vec3) -> Self {
+        let r = (color.x.clamp(0., 1.) * 255.) as u8;
+        let g = (color.y.clamp(0., 1.) * 255.) as u8;
+        let b = (color.z.clamp(0., 1.) * 255.) as u8;
+        Self::rgb(r, g, b)
     }
 }
 
@@ -190,7 +196,9 @@ impl<'a> RenderContext<'a> {
     }
 
     fn viewport_transform(&self, p: Vec3) -> Option<Vec2> {
-        if p.x.abs() >= 1. || p.y.abs() >= 1. { return None; }
+        if p.x.abs() >= 1. || p.y.abs() >= 1. || p.z.abs() >= 1. { 
+            return None; 
+        }
         return Some(vec2(
             ((p.x + 1.) * self.w * 0.5 + self.x).floor(),
             ((p.y + 1.) * self.h * 0.5 + self.y).floor(),
@@ -207,29 +215,29 @@ impl<'a> RenderContext<'a> {
     }
 
     fn z_culling(&mut self, x: i32, y: i32, z: f32) -> bool {
-        if !self.depth_test_enabled { return true; }
+        if self.depth_test_enabled {
+            let d = &mut self.z_buffer[(x + y * self.width) as usize];
 
-        let d = &mut self.z_buffer[(x + y * self.width) as usize];
+            let f = self.far;
+            let n = self.near;
 
-        let f = self.far;
-        let n = self.near;
+            let z = f.div(f - n) + z.recip() * (-f * n).div(f - n); 
 
-        let z = f.div(f - n) + z.recip() * (-f * n).div(f - n); 
-
-        if z < *d {
+            if *d < z { return true; }
+            
             *d = z;
-            return true
         }
 
-        return false
+        return false;
     }
 
     pub fn clear(&mut self, color: Color) {
         self.screen_buffer.fill(color.as_u32());
     }
 
-
+    
     fn rasterize_line(&mut self, p1: Vec3, p2: Vec3, color: Color) {
+
         if 
             let Some(r1) = self.viewport_transform(p1) &&
             let Some(r2) = self.viewport_transform(p2)
@@ -256,7 +264,7 @@ impl<'a> RenderContext<'a> {
 
                 let p = p1.lerp(p2, t);
 
-                if self.z_culling(x, y, p.z) {
+                if !self.z_culling(x, y, p.z) {
                     self.plot(x, y, color.as_u32());
                 }
 
@@ -276,8 +284,40 @@ impl<'a> RenderContext<'a> {
         }
     }
 
+    fn rasterize_point(&mut self, p: Vec3, point_size: Vec2, color: Color) {
+
+        let scale = vec2(self.w.recip(), self.h.recip());
+        let p1 = p - point_size.mul_element_wise(scale).extend(0.);
+        let p2 = p + point_size.mul_element_wise(scale).extend(0.);
+
+        if 
+            let Some(r1) = self.viewport_transform(p1) &&
+            let Some(r2) = self.viewport_transform(p2)
+        {
+            let min_x = r1.x.min(r2.x) as i32;
+            let max_x = r1.x.max(r2.x) as i32;
+            let min_y = r1.y.min(r2.y) as i32;
+            let max_y = r1.y.max(r2.y) as i32;
+
+            for y in min_y..max_y {
+                for x in min_x..max_x {
+                    self.plot(x, y, color.as_u32())
+                }
+            }
+
+        }
+
+    }
+
     fn rasterize_triangle(&mut self, p1: Vec3, p2: Vec3, p3: Vec3, color: Color) {
         
+        let n = (p2 - p1).cross(p3 - p1).normalize();
+
+        // backface culling
+        if n.z > 0. {
+            return;
+        }
+
         // TODO: implement clipping to stay in viewport or check bounds.
         // for now discard triangles the are now fully contained.
         if  
@@ -303,8 +343,10 @@ impl<'a> RenderContext<'a> {
                     let r = vec2(x as f32 + 0.5, y as f32 + 0.5);
                     if let Some(t) = barycentric(r1, r2, r3, r) {
                         let p = p1 * t.x + p2 * t.y + p3 * t.z;
-                        if self.z_culling(x, y, p.z) {
-                            self.plot(x, y, color.as_u32());
+
+                        if !self.z_culling(x, y, p.z) {
+                            let color = vec3(-n.z, -n.z, -n.z);
+                            self.plot(x, y, Color::from_vec3(color).as_u32());
                         }
                     }
                 } 
@@ -351,6 +393,14 @@ impl<'a> RenderContext<'a> {
             }
         }
     }
+
+    pub fn draw_vertices(&mut self, mesh: &Mesh, point_size: Vec2, color: Color) {
+        let mvp = self.model_view_projection();
+        for v in mesh.vertices() {
+            let p = self.transform(*v, &mvp);
+            self.rasterize_point(p, point_size, color);
+        }
+    }
 }
 
 pub struct Mesh {
@@ -383,11 +433,11 @@ impl Mesh {
         }
         let faces: Vec<[usize; 3]> = Vec::from([
             [0, 1, 3], [0, 3, 2], // front
-            [4, 5, 7], [4, 7, 6], // back
-            [0, 4, 6], [0, 6, 2], // left
+            [4, 7, 5], [4, 6, 7], // back
+            [0, 6, 4], [0, 2, 6], // left
             [1, 5, 7], [1, 7, 3], // right
             [2, 3, 7], [2, 7, 6], // top
-            [0, 1, 5], [0, 5, 4], // bottom
+            [0, 5, 1], [0, 4, 5], // bottom
         ]);
         return Self { vertices, faces }
     }

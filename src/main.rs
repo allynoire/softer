@@ -3,7 +3,7 @@
 
 use core::slice;
 use std::sync::Arc;
-use cgmath::{Deg, Matrix4, Rad, perspective, point3, vec3};
+use cgmath::{Deg, Matrix4, Rad, perspective, point3, vec2, vec3};
 use pixels::{Pixels, SurfaceTexture};
 use softer::renderer::{Color, Mesh};
 use winit::window::{Window, WindowAttributes};
@@ -105,7 +105,7 @@ impl ApplicationHandler for App {
                         let aspect = (WIDTH as f32) / (HEIGHT as f32);
 
                         let camera = Matrix4::look_at_rh(
-                            point3(0., 0., 2.), 
+                            point3(0., 1., 2.), 
                             point3(0., 0., 0.), 
                             vec3(0., 1., 0.)
                         );
@@ -125,16 +125,19 @@ impl ApplicationHandler for App {
 
 
                         ctx.push_matrix(&(
-                            Matrix4::from_translation(vec3(0.35, bob, 0.)) *
+                            Matrix4::from_translation(vec3(0.30, bob, 0.)) *
                             Matrix4::from_angle_y(rotation)
                         ));
                         ctx.draw_mesh(&mesh, Color::rgb(246, 9, 9));
                         ctx.pop_matrix();
                         ctx.push_matrix(&(
-                            Matrix4::from_translation(vec3(-0.45, -bob, 0.)) *
+                            Matrix4::from_translation(vec3(-0.30, -bob, 0.2)) *
                             Matrix4::from_angle_y(-rotation)
                         ));
                         ctx.draw_mesh(&mesh, Color::rgb(9, 88, 246));
+                        // ctx.depth_test(false);
+                        ctx.draw_wireframe(&mesh, Color::rgb(0, 255, 0));
+                        ctx.draw_vertices(&mesh, vec2(3., 3.), Color::rgb(255, 0, 255));
                     });
 
                     ctx.pixels.render().unwrap();
